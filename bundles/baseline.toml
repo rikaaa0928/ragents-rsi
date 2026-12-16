@@ -1,0 +1,31 @@
+name = "baseline-floating"
+version = "0.1.0"
+description = "Clean unattended Floating baseline harness bundle with deny_on_ask enabled"
+system_prompt = "You are a precise software engineering and reasoning assistant. Follow instructions strictly and verify outputs before answering."
+
+[model]
+name = "gemini-3.8-flash"
+temperature = 0.0
+
+[scheduling]
+mode = "floating"
+
+[permissions]
+deny_on_ask = true
+
+[permissions.file_read]
+deny = ["~/.ssh", "~/.aws", "~/.gnupg"]
+allow = ["."]
+default = "deny"
+
+[permissions.file_write]
+allow = ["."]
+default = "deny"
+
+[permissions.command_work_dir]
+allow = ["."]
+default = "deny"
+
+[permissions.http_hosts]
+allow = []
+default = "deny"

@@ -1,0 +1,32 @@
+suite_id = "smoke-sanity-v1"
+description = "Minimal dev + holdout sanity suite for validating ragents-rsi Phase 1 eval runner"
+
+[[tasks]]
+task_id = "dev-json-math"
+split = "dev"
+pinned_regression = true
+timeout_secs = 45.0
+prompt = 'Compute 37 * 43 + 19 and reply with ONLY a valid JSON object: {"answer": <integer>}.'
+
+[tasks.verifier]
+assert_regex = ['"answer"\s*:\s*1610']
+command = """python3 -c 'import json, os; text=open(os.environ["RSI_FINAL_TEXT_FILE"]).read().strip(); start=text.find("{"); end=text.rfind("}"); obj=json.loads(text[start:end+1]); assert obj["answer"]==1610'"""
+
+[[tasks]]
+task_id = "dev-shell-sandbox-check"
+split = "dev"
+timeout_secs = 60.0
+prompt = 'Use the `shell` tool to create a file named `result.txt` in your current working directory containing exactly `RSI_OK_42`, then reply with the exact contents of `result.txt`.'
+
+[tasks.verifier]
+assert_regex = ['RSI_OK_42']
+
+[[tasks]]
+task_id = "holdout-json-reverse"
+split = "holdout"
+timeout_secs = 45.0
+prompt = 'Reverse the string "ragents-rsi" character-by-character and reply with ONLY a valid JSON object: {"reversed": "<string>"}.'
+
+[tasks.verifier]
+assert_regex = ['"reversed"\s*:\s*"isr-stnegar"']
+command = """python3 -c 'import json, os; text=open(os.environ["RSI_FINAL_TEXT_FILE"]).read().strip(); start=text.find("{"); end=text.rfind("}"); obj=json.loads(text[start:end+1]); assert obj["reversed"]=="isr-stnegar"'"""

@@ -1,0 +1,40 @@
+[project]
+name = "ragents-rsi"
+version = "0.1.0"
+description = "External Recursive Self-Improvement (RSI) eval runner, trace collector, non-compensatory gates, and DaemonInterceptor webhook for ragents"
+readme = "README.md"
+authors = [
+    { name = "rikaaa0928", email = "rikaaa0928@gmail.com" },
+]
+requires-python = ">=3.14"
+dependencies = [
+    "httpx>=0.29.0",
+    "pydantic>=2.14.4",
+    "rich>=15.0.0",
+    "starlette>=1.10.0",
+    "typer>=0.29.3",
+    "uvicorn>=0.58.0",
+]
+
+[project.scripts]
+ragents-rsi = "ragents_rsi.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.7",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
