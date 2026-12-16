@@ -313,6 +313,7 @@ class GatePolicy(BaseModel):
     max_holdout_drop: float = 0.0
     max_token_increase_ratio: float | None = None
     max_latency_increase_ratio: float | None = None
+    pareto_latency_jitter_ratio: float = 0.15
     require_strict_pareto_or_pass_gain: bool = True
 
 
@@ -429,6 +430,7 @@ class FrontierEntry(BaseModel):
     holdout_pass_rate: float | None = None
     total_tokens: int
     avg_wall_time_ms: float
+    infra_errors: int = 0
     passed_task_ids: list[str] = Field(default_factory=list)
     promoted: bool = False
     bundle: HarnessBundle

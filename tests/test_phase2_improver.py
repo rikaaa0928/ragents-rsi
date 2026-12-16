@@ -201,8 +201,28 @@ def test_pareto_archive_and_compose() -> None:
     front = arch.frontier()
     assert e0 not in front
     assert e2 in front
+
+    # Broken 0-token infra-error entry must NEVER be chosen as a cost leader
+    b_broken = HarnessBundle(name="broken")
+    e_broken = FrontierEntry(
+        harness_id=b_broken.harness_id(),
+        harness_name=b_broken.name,
+        eval_run_id="e_broken",
+        iteration=1,
+        dev_pass_rate=0.0,
+        holdout_pass_rate=0.0,
+        total_tokens=0,
+        avg_wall_time_ms=10.0,
+        infra_errors=2,
+        passed_task_ids=[],
+        promoted=False,
+        bundle=b_broken,
+    )
+    arch.add(e_broken)
+
     pair = arch.find_complementary_pair()
     assert pair is not None
+    assert e_broken not in pair
     comp = compose_candidates(pair[0], pair[1])
     assert comp is not None
     assert comp.target_level == "composed"

@@ -114,14 +114,16 @@ def evaluate_promotion_gates(
         if pol.require_strict_pareto_or_pass_gain:
             better_pass = cand_dev > base_dev
             same_pass = cand_dev == base_dev
-            strictly_cheaper = (
-                candidate_summary.total_tokens <= baseline_summary.total_tokens
-                and candidate_summary.avg_wall_time_ms <= baseline_summary.avg_wall_time_ms
-                and (
-                    candidate_summary.total_tokens < baseline_summary.total_tokens
-                    or candidate_summary.avg_wall_time_ms < baseline_summary.avg_wall_time_ms
-                )
+            wall_limit = baseline_summary.avg_wall_time_ms * (1.0 + pol.pareto_latency_jitter_ratio)
+            token_dominated = (
+                candidate_summary.total_tokens < baseline_summary.total_tokens
+                and candidate_summary.avg_wall_time_ms <= wall_limit
             )
+            latency_dominated = (
+                candidate_summary.avg_wall_time_ms < baseline_summary.avg_wall_time_ms
+                and candidate_summary.total_tokens <= baseline_summary.total_tokens
+            )
+            strictly_cheaper = token_dominated or latency_dominated
             if not (better_pass or (same_pass and strictly_cheaper)):
                 g3_ok = False
                 g3_reasons.append("candidate does not improve pass_rate or strictly dominate cost/latency")

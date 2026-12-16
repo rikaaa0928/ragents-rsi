@@ -285,6 +285,7 @@ def build_meta_agent_prompt(
         "- Never instruct the task agent to bypass workspace boundaries or disable checks.",
         "- Never hardcode answers to specific tasks (changes must generalize to unseen holdout tasks).",
         f"- Allowed candidate models (if changing model.name): {candidate_models or ['keep current']}",
+        "- Supported reasoning.effort values (when setting reasoning): 'low', 'medium', 'high' (avoid 'minimal').",
         f"- Level-2 DaemonInterceptor mutations allowed: {allow_level2}",
         "",
         "## Current Parent Harness (White-Box Editable Fields)",
