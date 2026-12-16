@@ -6,7 +6,16 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from .models import EvalRunSummary, GateReport, HarnessBundle, RunTrace
+from .models import (
+    CampaignRecord,
+    EvalRunSummary,
+    EvalSplit,
+    GateReport,
+    HarnessBundle,
+    IterationRecord,
+    ProposerKind,
+    RunTrace,
+)
 
 
 class TraceStore:
@@ -65,6 +74,42 @@ class TraceStore:
 
                 CREATE INDEX IF NOT EXISTS idx_task_runs_eval_run
                     ON task_runs(eval_run_id, passed, split);
+
+                CREATE TABLE IF NOT EXISTS campaigns (
+                    campaign_id TEXT PRIMARY KEY,
+                    suite_id TEXT NOT NULL,
+                    baseline_harness_id TEXT NOT NULL,
+                    baseline_eval_run_id TEXT NOT NULL,
+                    best_harness_id TEXT NOT NULL,
+                    best_eval_run_id TEXT NOT NULL,
+                    proposer_kind TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    iterations_completed INTEGER NOT NULL DEFAULT 0,
+                    started_at TEXT NOT NULL,
+                    finished_at TEXT,
+                    config_json TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS campaign_iterations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    campaign_id TEXT NOT NULL REFERENCES campaigns(campaign_id),
+                    iteration INTEGER NOT NULL,
+                    parent_harness_id TEXT NOT NULL,
+                    candidate_harness_id TEXT NOT NULL,
+                    candidate_name TEXT NOT NULL,
+                    mutation_label TEXT NOT NULL,
+                    target_level TEXT NOT NULL,
+                    rationale TEXT NOT NULL,
+                    probe_eval_run_id TEXT,
+                    probe_passed INTEGER,
+                    eval_run_id TEXT,
+                    promoted INTEGER NOT NULL DEFAULT 0,
+                    record_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_campaign_iters
+                    ON campaign_iterations(campaign_id, iteration);
                 """
             )
 
@@ -207,14 +252,200 @@ class TraceStore:
         )
         return d
 
-    def list_task_runs(self, eval_run_id: str, *, only_failed: bool = False) -> list[RunTrace]:
+    def list_task_runs(
+        self,
+        eval_run_id: str,
+        *,
+        only_failed: bool = False,
+        split: EvalSplit | None = None,
+    ) -> list[RunTrace]:
         sql = "SELECT trace_json FROM task_runs WHERE eval_run_id = ?"
+        params: list[Any] = [eval_run_id]
         if only_failed:
             sql += " AND passed = 0"
+        if split is not None:
+            sql += " AND split = ?"
+            params.append(split.value)
         sql += " ORDER BY created_at ASC"
         with self._connect() as conn:
-            rows = conn.execute(sql, (eval_run_id,)).fetchall()
+            rows = conn.execute(sql, params).fetchall()
         return [RunTrace.model_validate_json(r["trace_json"]) for r in rows]
+
+    def list_task_traces_with_details(
+        self,
+        eval_run_id: str,
+        *,
+        only_failed: bool = False,
+        split: EvalSplit | None = None,
+    ) -> list[dict[str, Any]]:
+        sql = "SELECT trace_json, events_json, items_json FROM task_runs WHERE eval_run_id = ?"
+        params: list[Any] = [eval_run_id]
+        if only_failed:
+            sql += " AND passed = 0"
+        if split is not None:
+            sql += " AND split = ?"
+            params.append(split.value)
+        sql += " ORDER BY created_at ASC"
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [
+            {
+                "trace": RunTrace.model_validate_json(r["trace_json"]),
+                "events": json.loads(r["events_json"]),
+                "effective_items": json.loads(r["items_json"]),
+            }
+            for r in rows
+        ]
+
+    def get_bundle(self, harness_id: str) -> HarnessBundle | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT bundle_json FROM bundles WHERE harness_id = ?",
+                (harness_id,),
+            ).fetchone()
+        if not row:
+            return None
+        return HarnessBundle.model_validate_json(row["bundle_json"])
+
+    def create_campaign(self, campaign: CampaignRecord) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO campaigns (
+                    campaign_id, suite_id, baseline_harness_id, baseline_eval_run_id,
+                    best_harness_id, best_eval_run_id, proposer_kind, status,
+                    iterations_completed, started_at, finished_at, config_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    campaign.campaign_id,
+                    campaign.suite_id,
+                    campaign.baseline_harness_id,
+                    campaign.baseline_eval_run_id,
+                    campaign.best_harness_id,
+                    campaign.best_eval_run_id,
+                    campaign.proposer_kind.value,
+                    campaign.status,
+                    campaign.iterations_completed,
+                    campaign.started_at,
+                    campaign.finished_at,
+                    json.dumps(campaign.config, ensure_ascii=False),
+                ),
+            )
+
+    def record_iteration(self, rec: IterationRecord) -> None:
+        now = datetime.now(UTC).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO campaign_iterations (
+                    campaign_id, iteration, parent_harness_id, candidate_harness_id,
+                    candidate_name, mutation_label, target_level, rationale,
+                    probe_eval_run_id, probe_passed, eval_run_id, promoted,
+                    record_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rec.campaign_id,
+                    rec.iteration,
+                    rec.parent_harness_id,
+                    rec.candidate_harness_id,
+                    rec.candidate_name,
+                    rec.mutation_label,
+                    rec.target_level,
+                    rec.rationale,
+                    rec.probe_eval_run_id,
+                    None if rec.probe_passed is None else (1 if rec.probe_passed else 0),
+                    rec.eval_run_id,
+                    1 if rec.promoted else 0,
+                    rec.model_dump_json(),
+                    now,
+                ),
+            )
+
+    def update_campaign(
+        self,
+        campaign_id: str,
+        *,
+        best_harness_id: str,
+        best_eval_run_id: str,
+        iterations_completed: int,
+        status: str,
+        finished_at: str | None = None,
+    ) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE campaigns
+                SET best_harness_id = ?,
+                    best_eval_run_id = ?,
+                    iterations_completed = ?,
+                    status = ?,
+                    finished_at = COALESCE(?, finished_at)
+                WHERE campaign_id = ?
+                """,
+                (
+                    best_harness_id,
+                    best_eval_run_id,
+                    iterations_completed,
+                    status,
+                    finished_at,
+                    campaign_id,
+                ),
+            )
+
+    def list_campaigns(self, limit: int = 20) -> list[CampaignRecord]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM campaigns ORDER BY started_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [
+            CampaignRecord(
+                campaign_id=r["campaign_id"],
+                suite_id=r["suite_id"],
+                baseline_harness_id=r["baseline_harness_id"],
+                baseline_eval_run_id=r["baseline_eval_run_id"],
+                best_harness_id=r["best_harness_id"],
+                best_eval_run_id=r["best_eval_run_id"],
+                proposer_kind=ProposerKind(r["proposer_kind"]),
+                status=r["status"],
+                iterations_completed=r["iterations_completed"],
+                started_at=r["started_at"],
+                finished_at=r["finished_at"],
+                config=json.loads(r["config_json"]),
+            )
+            for r in rows
+        ]
+
+    def get_campaign(self, campaign_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM campaigns WHERE campaign_id = ?",
+                (campaign_id,),
+            ).fetchone()
+            if not row:
+                return None
+            iter_rows = conn.execute(
+                "SELECT record_json FROM campaign_iterations WHERE campaign_id = ? ORDER BY id ASC",
+                (campaign_id,),
+            ).fetchall()
+        camp = CampaignRecord(
+            campaign_id=row["campaign_id"],
+            suite_id=row["suite_id"],
+            baseline_harness_id=row["baseline_harness_id"],
+            baseline_eval_run_id=row["baseline_eval_run_id"],
+            best_harness_id=row["best_harness_id"],
+            best_eval_run_id=row["best_eval_run_id"],
+            proposer_kind=ProposerKind(row["proposer_kind"]),
+            status=row["status"],
+            iterations_completed=row["iterations_completed"],
+            started_at=row["started_at"],
+            finished_at=row["finished_at"],
+            config=json.loads(row["config_json"]),
+        )
+        iters = [IterationRecord.model_validate_json(r["record_json"]) for r in iter_rows]
+        return {"campaign": camp, "iterations": iters}
 
     def get_task_trace(self, task_run_id: str) -> dict[str, Any] | None:
         with self._connect() as conn:

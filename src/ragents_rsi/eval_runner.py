@@ -29,6 +29,7 @@ from .models import (
     Toleration,
 )
 from .trace_store import TraceStore
+from .webhook import register_webhook_override
 
 
 def load_suite(path: str | Path) -> tuple[EvalSuite, Path]:
@@ -400,8 +401,10 @@ async def run_eval_suite(
     concurrency: int = 4,
     work_root: Path | None = None,
     split_filter: EvalSplit | None = None,
+    task_ids: set[str] | None = None,
     extra_tolerations: list[Toleration] | None = None,
     strict_safety: bool = True,
+    webhook_admin_url: str | None = None,
 ) -> tuple[EvalRunSummary, list[RunTrace]]:
     static_violations = validate_bundle_safety(bundle)
     if strict_safety and static_violations:
@@ -409,7 +412,19 @@ async def run_eval_suite(
             "HarnessBundle failed static Gate-1 safety check: " + "; ".join(static_violations)
         )
 
-    tasks = [t for t in suite.tasks if split_filter is None or t.split == split_filter]
+    if bundle.interceptor_overrides and webhook_admin_url:
+        await register_webhook_override(
+            webhook_admin_url,
+            bundle.harness_id(),
+            bundle.interceptor_overrides,
+        )
+
+    tasks = [
+        t
+        for t in suite.tasks
+        if (split_filter is None or t.split == split_filter)
+        and (task_ids is None or t.task_id in task_ids)
+    ]
     eval_run_id = f"eval_{uuid.uuid4().hex[:10]}"
     store.create_eval_run(eval_run_id, suite.suite_id, bundle)
 

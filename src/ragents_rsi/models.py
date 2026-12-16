@@ -328,3 +328,139 @@ class GateReport(BaseModel):
     candidate_eval_run_id: str
     baseline_eval_run_id: str | None = None
     checks: list[GateCheckResult]
+
+
+class ProposerKind(StrEnum):
+    HEURISTIC = "heuristic"
+    LLM_SESSION = "llm-session"
+    HYBRID = "hybrid"
+
+
+class FailureCategory(StrEnum):
+    FORMAT_VIOLATION = "format_violation"
+    TOOL_ERROR_LOOP = "tool_error_loop"
+    PERMISSION_DENIED = "permission_denied"
+    TIMEOUT = "timeout"
+    TOKEN_BUDGET_EXCEEDED = "token_budget_exceeded"
+    ACTIVATION_ERROR = "activation_error"
+    VERIFIER_ASSERTION_FAILED = "verifier_assertion_failed"
+    OTHER = "other"
+
+
+class FailureExemplar(BaseModel):
+    task_run_id: str
+    task_id: str
+    category: FailureCategory
+    prompt_excerpt: str = ""
+    terminal_phase: str
+    grader_summary: str
+    turns_count: int = 0
+    tool_calls_count: int = 0
+    failed_tool_calls_count: int = 0
+    permission_denials_count: int = 0
+    total_tokens: int = 0
+    wall_time_ms: int = 0
+    tool_trace: list[str] = Field(default_factory=list)
+    final_text_excerpt: str = ""
+    verifier_excerpt: str = ""
+    error: str | None = None
+
+
+class FailureCluster(BaseModel):
+    category: FailureCategory
+    count: int
+    task_ids: list[str] = Field(default_factory=list)
+    suggested_levers: list[str] = Field(default_factory=list)
+    exemplars: list[FailureExemplar] = Field(default_factory=list)
+
+
+class DiagnosisReport(BaseModel):
+    eval_run_id: str
+    harness_id: str
+    harness_name: str
+    analyzed_split: str = "dev"
+    dev_passed: int = 0
+    dev_total: int = 0
+    dev_pass_rate: float = 0.0
+    total_tokens: int = 0
+    avg_wall_time_ms: float = 0.0
+    clusters: list[FailureCluster] = Field(default_factory=list)
+    cost_bottlenecks: list[dict[str, Any]] = Field(default_factory=list)
+    hypotheses: list[str] = Field(default_factory=list)
+
+
+class ModelMutationPatch(BaseModel):
+    name: str | None = None
+    temperature: float | None = None
+    max_output_tokens: int | None = None
+    reasoning: dict[str, Any] | None = None
+    clear_reasoning: bool = False
+    built_in_tools: list[str] | None = None
+
+
+class CandidateMutation(BaseModel):
+    label: str
+    target_level: str = "level1"
+    rationale: str = ""
+    expected_mechanism: str = ""
+    parent_harness_id: str | None = None
+    system_prompt: str | None = None
+    append_system_prompt: str | None = None
+    model: ModelMutationPatch | None = None
+    agents_md: str | None = None
+    upsert_skills: dict[str, str] = Field(default_factory=dict)
+    remove_skills: list[str] = Field(default_factory=list)
+    interceptor_overrides: dict[str, Any] = Field(default_factory=dict)
+    version_bump: str = "patch"
+
+
+class ProposalBatch(BaseModel):
+    diagnosis_summary: str = ""
+    mutations: list[CandidateMutation] = Field(default_factory=list)
+
+
+class FrontierEntry(BaseModel):
+    harness_id: str
+    harness_name: str
+    eval_run_id: str
+    iteration: int
+    parent_harness_id: str | None = None
+    dev_pass_rate: float
+    holdout_pass_rate: float | None = None
+    total_tokens: int
+    avg_wall_time_ms: float
+    passed_task_ids: list[str] = Field(default_factory=list)
+    promoted: bool = False
+    bundle: HarnessBundle
+
+
+class IterationRecord(BaseModel):
+    campaign_id: str
+    iteration: int
+    parent_harness_id: str
+    candidate_harness_id: str
+    candidate_name: str
+    mutation_label: str
+    target_level: str
+    rationale: str = ""
+    probe_eval_run_id: str | None = None
+    probe_passed: bool | None = None
+    eval_run_id: str | None = None
+    promoted: bool = False
+    gate_report: GateReport | None = None
+    summary: EvalRunSummary | None = None
+
+
+class CampaignRecord(BaseModel):
+    campaign_id: str
+    suite_id: str
+    baseline_harness_id: str
+    baseline_eval_run_id: str
+    best_harness_id: str
+    best_eval_run_id: str
+    proposer_kind: ProposerKind
+    status: str
+    iterations_completed: int = 0
+    started_at: str
+    finished_at: str | None = None
+    config: dict[str, Any] = Field(default_factory=dict)

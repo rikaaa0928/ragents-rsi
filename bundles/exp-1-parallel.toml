@@ -1,0 +1,39 @@
+name = "exp-1-parallel"
+version = "0.1.0"
+description = "Taint-isolated floating bundle targeting amd-fedora-01-exp-1 parallel profile"
+system_prompt = "You are a concise assistant. Solve tasks accurately."
+parallel_profile = "exp-1"
+
+[model]
+name = "gemini-3.8-flash"
+temperature = 0.2
+
+[scheduling]
+mode = "floating"
+node_selector = { "ragents.io/parallel-profile" = "exp-1" }
+
+[[scheduling.tolerations]]
+key = "ragents.io/parallel"
+operator = "equal"
+value = "exp-1"
+effect = "no_schedule"
+
+[permissions]
+deny_on_ask = true
+
+[permissions.file_read]
+deny = ["~/.ssh", "~/.aws", "~/.gnupg"]
+allow = ["."]
+default = "deny"
+
+[permissions.file_write]
+allow = ["."]
+default = "deny"
+
+[permissions.command_work_dir]
+allow = ["."]
+default = "deny"
+
+[permissions.http_hosts]
+allow = []
+default = "deny"

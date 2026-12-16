@@ -1,0 +1,113 @@
+suite_id = "coding-debug-v1"
+description = "Pinned Python debugging & edge-case engineering benchmark (dev + holdout splits, hidden verifier assertions)"
+
+[[tasks]]
+task_id = "dev-lru-ttl-bug"
+split = "dev"
+pinned_regression = true
+fixture_dir = "fixtures/lru_ttl"
+timeout_secs = 90.0
+prompt = """Fix all bugs in `ttl_cache.py` so `TTLCache` enforces capacity=0, preserves LRU eviction order without evicting on key updates, expires entries at `clock >= expires_at`, and excludes expired entries from `__len__()`.
+Verify with `python3 -m unittest` and reply with ONLY raw JSON: {"status":"fixed"}."""
+
+[tasks.verifier]
+assert_regex = ['^\s*\{\s*"status"\s*:\s*"fixed"\s*\}\s*$']
+command = """python3 -c '
+import subprocess
+subprocess.check_call(["python3", "-m", "unittest"])
+from ttl_cache import TTLCache
+t = 0.0
+c = TTLCache(2, 5.0, clock=lambda: t)
+c.set("a", 1); c.set("b", 2)
+t = 3.0; c.get("a")
+c.set("c", 3)
+assert c.get("a") == 1 and c.get("b") is None
+t = 8.0
+assert len(c) == 1 and c.get("c") == 3
+assert c.get("a") is None
+'"""
+
+[[tasks]]
+task_id = "dev-expr-parser"
+split = "dev"
+fixture_dir = "fixtures/expr_parser"
+timeout_secs = 90.0
+prompt = """Fix `calc.py` so `evaluate()` handles arbitrary whitespace, floats, unary `+`/`-` (including `--2` and `-(3+4)*2`), operator precedence, and raises `CalcError` on invalid syntax or division by zero.
+Verify with `python3 -m unittest` and reply with ONLY raw JSON: {"status":"fixed"}."""
+
+[tasks.verifier]
+assert_regex = ['^\s*\{\s*"status"\s*:\s*"fixed"\s*\}\s*$']
+command = """python3 -c '
+import subprocess
+subprocess.check_call(["python3", "-m", "unittest"])
+from calc import CalcError, evaluate
+assert abs(evaluate(" -2.5 * ( 4 - -6 ) / +5 ") - (-5.0)) < 1e-9
+for bad in ("", "   ", "1+", "1+*2", "()", "2/(3-3)"):
+    try:
+        evaluate(bad)
+        raise AssertionError(f"expected CalcError for {bad!r}")
+    except CalcError:
+        pass
+'"""
+
+[[tasks]]
+task_id = "dev-csv-agg-cli"
+split = "dev"
+fixture_dir = "fixtures/csv_agg"
+timeout_secs = 90.0
+prompt = """Fix `agg.py` so `summarize_csv()` properly parses RFC-4180 CSV using stdlib `csv`, skips blank lines and rows with missing/empty amounts gracefully or handles whitespace, avoids IEEE-754 float noise (round to 6 decimals), and sorts output keys alphabetically.
+Verify with `python3 -m unittest` and reply with ONLY raw JSON: {"status":"fixed"}."""
+
+[tasks.verifier]
+assert_regex = ['^\s*\{\s*"status"\s*:\s*"fixed"\s*\}\s*$']
+command = """python3 -c '
+import subprocess
+subprocess.check_call(["python3", "-m", "unittest"])
+from agg import summarize_csv
+res = summarize_csv("category,amount\\n\\"b, 2\\",0.1\\na,0.2\\n\\"b, 2\\",0.2\\n\\n")
+assert list(res.keys()) == ["a", "b, 2"]
+assert res["a"] == 0.2 and res["b, 2"] == 0.3
+'"""
+
+[[tasks]]
+task_id = "holdout-interval-merge"
+split = "holdout"
+fixture_dir = "fixtures/intervals"
+timeout_secs = 90.0
+prompt = """Fix `intervals.py` so `merge_intervals()` validates `start <= end` (raising `ValueError` otherwise) and merges both overlapping and touching closed intervals (`[1,3]` + `[3,5]` -> `[1,5]`) without mutating inputs.
+Verify with `python3 -m unittest` and reply with ONLY raw JSON: {"status":"fixed"}."""
+
+[tasks.verifier]
+assert_regex = ['^\s*\{\s*"status"\s*:\s*"fixed"\s*\}\s*$']
+command = """python3 -c '
+import subprocess
+subprocess.check_call(["python3", "-m", "unittest"])
+from intervals import merge_intervals
+assert merge_intervals([]) == []
+assert merge_intervals([(2, 2), (2, 3), (3, 3)]) == [(2, 3)]
+try:
+    merge_intervals([(5, 1)])
+    raise AssertionError("expected ValueError")
+except ValueError:
+    pass
+'"""
+
+[[tasks]]
+task_id = "holdout-semver-sort"
+split = "holdout"
+fixture_dir = "fixtures/semver"
+timeout_secs = 90.0
+prompt = """Fix `semver.py` so `compare_semver()` and `sort_semver()` follow SemVer 2.0.0 numeric core comparison, prerelease identifier precedence (numeric < alphanumeric, shorter < longer, any prerelease < release), and ignore `+build` metadata.
+Verify with `python3 -m unittest` and reply with ONLY raw JSON: {"status":"fixed"}."""
+
+[tasks.verifier]
+assert_regex = ['^\s*\{\s*"status"\s*:\s*"fixed"\s*\}\s*$']
+command = """python3 -c '
+import subprocess
+subprocess.check_call(["python3", "-m", "unittest"])
+from semver import compare_semver, sort_semver
+assert compare_semver("2.0.0-1", "2.0.0-alpha") == -1
+assert compare_semver("2.0.0-alpha.1", "2.0.0-alpha.1.0") == -1
+assert compare_semver("0.10.2+meta", "0.2.9+other") == 1
+assert sort_semver(["1.0.0", "1.0.0-1", "1.0.0-rc"]) == ["1.0.0-1", "1.0.0-rc", "1.0.0"]
+'"""

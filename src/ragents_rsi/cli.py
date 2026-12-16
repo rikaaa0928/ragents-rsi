@@ -13,24 +13,35 @@ from rich.table import Table
 
 from .bundle import load_bundle, validate_bundle_safety
 from .client import ParallelSupervisorClient, RagentsApiClient
+from .diagnoser import diagnose_eval_run
 from .eval_runner import load_suite, run_eval_suite
 from .gates import evaluate_promotion_gates
-from .models import EvalSplit, GatePolicy, Toleration
+from .improver import ImproverConfig, run_improvement_campaign
+from .models import EvalSplit, GatePolicy, ProposerKind, Toleration
 from .trace_store import TraceStore
-from .webhook import WebhookRouteConfig, create_webhook_app, load_webhook_routes
+from .webhook import (
+    WebhookRouteConfig,
+    WebhookRouteRegistry,
+    create_webhook_app,
+    load_webhook_routes,
+)
 
 app = typer.Typer(help="ragents-rsi: External RSI Evaluation, Telemetry, Gates & Interceptor CLI")
 eval_app = typer.Typer(help="Run and compare benchmark evaluations against ragents-apiserver")
-trace_app = typer.Typer(help="Inspect stored traces and failure clusters")
+trace_app = typer.Typer(help="Inspect stored traces, failure clusters, and diagnostics")
 bundle_app = typer.Typer(help="Inspect and statically audit HarnessBundles")
 parallel_app = typer.Typer(help="Query and control ragents-daemon ParallelSupervisor")
 webhook_app = typer.Typer(help="Serve Level-2 DaemonInterceptor HTTP/UDS webhook")
+improve_app = typer.Typer(help="Run automated Propose-Probe-Compose RSI improvement campaigns")
+campaign_app = typer.Typer(help="Inspect stored RSI improvement campaigns")
 
 app.add_typer(eval_app, name="eval")
 app.add_typer(trace_app, name="trace")
 app.add_typer(bundle_app, name="bundle")
 app.add_typer(parallel_app, name="parallel")
 app.add_typer(webhook_app, name="webhook")
+app.add_typer(improve_app, name="improve")
+app.add_typer(campaign_app, name="campaign")
 
 console = Console()
 
@@ -87,6 +98,7 @@ def eval_run(
     toleration: Annotated[list[str] | None, typer.Option("--toleration")] = None,
     allow_unsafe: Annotated[bool, typer.Option("--allow-unsafe")] = False,
     baseline_run: Annotated[str | None, typer.Option("--baseline-run")] = None,
+    webhook_admin_url: Annotated[str | None, typer.Option("--webhook-admin-url")] = None,
 ) -> None:
     resolved_server = server or _default_server()
     resolved_token = auth_token if auth_token is not None else _default_token()
@@ -108,6 +120,7 @@ def eval_run(
                 split_filter=split,
                 extra_tolerations=extra_tols,
                 strict_safety=not allow_unsafe,
+                webhook_admin_url=webhook_admin_url,
             )
 
         table = Table(title=f"EvalRun {summary.eval_run_id} ({bundle.name} / {bundle.harness_id()})")
@@ -222,6 +235,18 @@ def trace_failures(
     console.print(json.dumps(store.summarize_failures(eval_run_id), indent=2, ensure_ascii=False))
 
 
+@trace_app.command("diagnose")
+def trace_diagnose(
+    eval_run_id: Annotated[str, typer.Argument(...)],
+    suite_path: Annotated[Path | None, typer.Option("--suite", exists=True)] = None,
+    db_path: Annotated[Path, typer.Option("--db")] = Path(".rsi-data/traces.sqlite3"),
+) -> None:
+    store = TraceStore(db_path)
+    suite = load_suite(suite_path)[0] if suite_path else None
+    report = diagnose_eval_run(store, eval_run_id, suite=suite)
+    console.print(json.dumps(report.model_dump(mode="json"), indent=2, ensure_ascii=False))
+
+
 @trace_app.command("show")
 def trace_show(
     task_run_id: Annotated[str, typer.Argument(...)],
@@ -288,11 +313,154 @@ def webhook_serve(
     uds: Annotated[Path | None, typer.Option("--uds")] = None,
 ) -> None:
     routes = load_webhook_routes(routes_path) if routes_path else WebhookRouteConfig()
-    asgi_app = create_webhook_app(routes)
+    registry = WebhookRouteRegistry(routes, routes_path=routes_path)
+    asgi_app = create_webhook_app(registry)
     if uds is not None:
         uvicorn.run(asgi_app, uds=str(uds.expanduser()))
     else:
         uvicorn.run(asgi_app, host=host, port=port)
+
+
+@improve_app.command("run")
+def improve_run(
+    suite_path: Annotated[
+        Path, typer.Option("--suite", exists=True, help="Benchmark suite TOML/JSON")
+    ],
+    bundle_path: Annotated[
+        Path, typer.Option("--bundle", exists=True, help="Starting baseline HarnessBundle TOML/JSON")
+    ],
+    server: Annotated[str | None, typer.Option("--server")] = None,
+    auth_token: Annotated[str | None, typer.Option("--auth-token")] = None,
+    db_path: Annotated[Path, typer.Option("--db")] = Path(".rsi-data/traces.sqlite3"),
+    work_root: Annotated[
+        Path | None, typer.Option("--work-root", help="Workspace root for pinned tasks")
+    ] = None,
+    out_bundle: Annotated[
+        Path | None, typer.Option("--out-bundle", help="Write best promoted bundle to TOML/JSON")
+    ] = None,
+    iterations: Annotated[int, typer.Option("--iterations")] = 2,
+    candidates_per_iter: Annotated[int, typer.Option("--candidates-per-iter")] = 2,
+    concurrency: Annotated[int, typer.Option("--concurrency")] = 4,
+    proposer: Annotated[ProposerKind, typer.Option("--proposer")] = ProposerKind.HYBRID,
+    improver_model: Annotated[str, typer.Option("--improver-model")] = "gemini-4-hydrogen",
+    candidate_model: Annotated[list[str] | None, typer.Option("--candidate-model")] = None,
+    toleration: Annotated[list[str] | None, typer.Option("--toleration")] = None,
+    improver_toleration: Annotated[list[str] | None, typer.Option("--improver-toleration")] = None,
+    allow_level2: Annotated[bool, typer.Option("--allow-level2/--no-level2")] = True,
+    probe_first: Annotated[bool, typer.Option("--probe-first/--no-probe-first")] = True,
+    compose: Annotated[bool, typer.Option("--compose/--no-compose")] = True,
+    baseline_run: Annotated[str | None, typer.Option("--baseline-run")] = None,
+    webhook_admin_url: Annotated[str | None, typer.Option("--webhook-admin-url")] = None,
+    max_holdout_drop: Annotated[float, typer.Option("--max-holdout-drop")] = 0.0,
+) -> None:
+    resolved_server = server or _default_server()
+    resolved_token = auth_token if auth_token is not None else _default_token()
+    suite, suite_dir = load_suite(suite_path)
+    bundle = load_bundle(bundle_path)
+    store = TraceStore(db_path)
+
+    cfg = ImproverConfig(
+        iterations=iterations,
+        candidates_per_iter=candidates_per_iter,
+        concurrency=concurrency,
+        proposer=proposer,
+        improver_model=improver_model,
+        candidate_models=candidate_model or [],
+        allow_level2=allow_level2,
+        probe_first=probe_first,
+        enable_compose=compose,
+        work_root=work_root,
+        extra_tolerations=[Toleration.parse(t) for t in (toleration or [])],
+        improver_tolerations=[Toleration.parse(t) for t in (improver_toleration or [])],
+        webhook_admin_url=webhook_admin_url,
+        gate_policy=GatePolicy(max_holdout_drop=max_holdout_drop),
+        out_bundle_path=out_bundle,
+    )
+
+    async def _go() -> None:
+        async with RagentsApiClient(resolved_server, auth_token=resolved_token) as client:
+            outcome = await run_improvement_campaign(
+                client,
+                store,
+                suite,
+                bundle,
+                suite_dir=suite_dir,
+                config=cfg,
+                baseline_eval_run_id=baseline_run,
+            )
+
+        table = Table(
+            title=f"RSI Campaign {outcome.campaign.campaign_id} ({outcome.campaign.suite_id})"
+        )
+        table.add_column("Iter")
+        table.add_column("Label")
+        table.add_column("Level")
+        table.add_column("Probe")
+        table.add_column("EvalRun")
+        table.add_column("Dev Pass")
+        table.add_column("Holdout")
+        table.add_column("Tokens", justify="right")
+        table.add_column("Promoted")
+        for rec in outcome.iterations:
+            dev_s = f"{rec.summary.dev.passed}/{rec.summary.dev.total}" if rec.summary else "-"
+            ho_s = (
+                f"{rec.summary.holdout.passed}/{rec.summary.holdout.total}"
+                if rec.summary and rec.summary.holdout.total
+                else "-"
+            )
+            tok_s = str(rec.summary.total_tokens) if rec.summary else "-"
+            probe_s = "-" if rec.probe_passed is None else ("pass" if rec.probe_passed else "skip")
+            prom_s = "[green]YES[/green]" if rec.promoted else "[dim]no[/dim]"
+            table.add_row(
+                str(rec.iteration),
+                rec.mutation_label,
+                rec.target_level,
+                probe_s,
+                rec.eval_run_id or "-",
+                dev_s,
+                ho_s,
+                tok_s,
+                prom_s,
+            )
+        console.print(table)
+        console.print(
+            f"Baseline: {outcome.baseline.harness_id} (dev={outcome.baseline.dev_pass_rate:.1%}, "
+            f"tokens={outcome.baseline.total_tokens})\n"
+            f"Best:     {outcome.best.harness_id} (dev={outcome.best.dev_pass_rate:.1%}, "
+            f"holdout={outcome.best.holdout_pass_rate if outcome.best.holdout_pass_rate is not None else 'n/a'}, "
+            f"tokens={outcome.best.total_tokens})"
+        )
+        if out_bundle:
+            console.print(f"Saved best bundle -> {out_bundle}")
+
+    asyncio.run(_go())
+
+
+@campaign_app.command("list")
+def campaign_list(
+    db_path: Annotated[Path, typer.Option("--db")] = Path(".rsi-data/traces.sqlite3"),
+    limit: Annotated[int, typer.Option("--limit")] = 20,
+) -> None:
+    store = TraceStore(db_path)
+    items = [c.model_dump(mode="json") for c in store.list_campaigns(limit=limit)]
+    console.print(json.dumps(items, indent=2, ensure_ascii=False))
+
+
+@campaign_app.command("show")
+def campaign_show(
+    campaign_id: Annotated[str, typer.Argument(...)],
+    db_path: Annotated[Path, typer.Option("--db")] = Path(".rsi-data/traces.sqlite3"),
+) -> None:
+    store = TraceStore(db_path)
+    data = store.get_campaign(campaign_id)
+    if not data:
+        console.print(f"[red]Campaign '{campaign_id}' not found.[/red]")
+        raise typer.Exit(code=1)
+    out = {
+        "campaign": data["campaign"].model_dump(mode="json"),
+        "iterations": [it.model_dump(mode="json") for it in data["iterations"]],
+    }
+    console.print(json.dumps(out, indent=2, ensure_ascii=False))
 
 
 def main() -> None:

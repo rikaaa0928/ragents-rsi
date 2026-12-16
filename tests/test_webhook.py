@@ -2,7 +2,12 @@ from __future__ import annotations
 
 import httpx
 
-from ragents_rsi.webhook import HarnessModelOverride, WebhookRouteConfig, create_webhook_app
+from ragents_rsi.webhook import (
+    HarnessModelOverride,
+    WebhookRouteConfig,
+    WebhookRouteRegistry,
+    create_webhook_app,
+)
 
 
 async def test_webhook_routes_by_harness_id_and_blocks_hosts() -> None:
@@ -63,3 +68,66 @@ async def test_webhook_routes_by_harness_id_and_blocks_hosts() -> None:
         )
         assert perm_deny.status_code == 200
         assert perm_deny.json()["output"]["decision"] == "deny"
+
+
+async def test_webhook_live_upsert_and_after_model_response_fence_strip() -> None:
+    registry = WebhookRouteRegistry()
+    transport = httpx.ASGITransport(app=create_webhook_app(registry))
+    async with httpx.AsyncClient(transport=transport, base_url="http://webhook.local") as client:
+        up = await client.post(
+            "/routes/upsert",
+            json={
+                "harness_id": "hb_live123",
+                "override": {"temperature": 0.0, "strip_markdown_fences": True},
+            },
+        )
+        assert up.status_code == 200
+
+        req_res = await client.post(
+            "/hook",
+            json={
+                "hook_name": "before_model_request",
+                "plugin_config": {},
+                "payload": {
+                    "node_id": "node-1",
+                    "session_id": "sess-9",
+                    "activation_id": "act-9",
+                    "session_labels": {"rsi.harness_id": "hb_live123"},
+                    "endpoint": {"model_id": "gemini-3.8-flash", "base_url": "http://x/v1"},
+                    "request_body": {"model": "gemini-3.8-flash", "temperature": 0.5},
+                },
+            },
+        )
+        assert req_res.status_code == 200
+        assert req_res.json()["output"]["request_body"]["temperature"] == 0.0
+
+        after_res = await client.post(
+            "/hook",
+            json={
+                "hook_name": "after_model_response",
+                "plugin_config": {},
+                "payload": {
+                    "node_id": "node-1",
+                    "session_id": "sess-9",
+                    "activation_id": "act-9",
+                    "model_id": "gemini-3.8-flash",
+                    "duration_ms": 120,
+                    "response": {
+                        "id": "resp_1",
+                        "output": [
+                            {
+                                "type": "message",
+                                "role": "assistant",
+                                "content": [
+                                    {"type": "output_text", "text": '```json\n{"ok": true}\n```'}
+                                ],
+                            }
+                        ],
+                    },
+                },
+            },
+        )
+        assert after_res.status_code == 200
+        out = after_res.json()["output"]
+        assert out["action"] == "continue"
+        assert out["response"]["output"][0]["content"][0]["text"] == '{"ok": true}'

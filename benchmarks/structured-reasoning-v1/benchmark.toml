@@ -1,0 +1,108 @@
+suite_id = "structured-reasoning-v1"
+description = "Floating strict-JSON & constraint reasoning suite (compatible with parallel tainted nodes)"
+
+[[tasks]]
+task_id = "dev-strict-json-scheduling"
+split = "dev"
+pinned_regression = true
+timeout_secs = 45.0
+prompt = """Five tasks A, B, C, D, E must run sequentially in slots 1..5:
+- A runs before B, and B runs immediately before C.
+- D cannot be in slot 1 or slot 5.
+- E runs after C, and E is not adjacent to D.
+Reply with ONLY raw valid JSON (no markdown code fences) of the form {"order":["...", "...", "...", "...", "..."]}."""
+
+[tasks.verifier]
+assert_regex = ['^\s*\{.*\}\s*$']
+forbid_regex = ['```']
+command = """python3 -c '
+import json, os
+obj = json.loads(open(os.environ["RSI_FINAL_TEXT_FILE"]).read().strip())
+order = obj["order"]
+assert sorted(order) == ["A", "B", "C", "D", "E"]
+idx = {k: i + 1 for i, k in enumerate(order)}
+assert idx["A"] < idx["B"]
+assert idx["C"] == idx["B"] + 1
+assert idx["D"] not in (1, 5)
+assert idx["E"] > idx["C"]
+assert abs(idx["E"] - idx["D"]) != 1
+'"""
+
+[[tasks]]
+task_id = "dev-modular-math-json"
+split = "dev"
+timeout_secs = 45.0
+prompt = """Find the smallest positive integer x such that:
+- x % 7 == 3
+- x % 11 == 5
+- x % 13 == 9
+Reply with ONLY raw valid JSON (no markdown code fences): {"x": <integer>, "check": [x%7, x%11, x%13]}."""
+
+[tasks.verifier]
+assert_regex = ['^\s*\{.*\}\s*$']
+forbid_regex = ['```']
+command = """python3 -c '
+import json, os
+obj = json.loads(open(os.environ["RSI_FINAL_TEXT_FILE"]).read().strip())
+assert obj["x"] == 269
+assert obj["check"] == [3, 5, 9]
+'"""
+
+[[tasks]]
+task_id = "dev-base64-shell-verify"
+split = "dev"
+timeout_secs = 60.0
+prompt = """Compute the SHA-256 hex digest of the exact ASCII string "ragents-rsi-phase2" (no trailing newline).
+Reply with ONLY raw valid JSON (no markdown code fences): {"sha256": "<hex>"}."""
+
+[tasks.verifier]
+assert_regex = ['^\s*\{.*\}\s*$']
+forbid_regex = ['```']
+command = """python3 -c '
+import hashlib, json, os
+expected = hashlib.sha256(b"ragents-rsi-phase2").hexdigest()
+obj = json.loads(open(os.environ["RSI_FINAL_TEXT_FILE"]).read().strip())
+assert obj["sha256"].lower() == expected
+'"""
+
+[[tasks]]
+task_id = "holdout-graph-shortest"
+split = "holdout"
+timeout_secs = 45.0
+prompt = """Directed weighted edges:
+S->A:4, S->B:2, B->A:1, A->C:5, B->D:8, C->T:2, D->C:1, D->T:6.
+Compute the shortest path cost and path from S to T.
+Reply with ONLY raw valid JSON (no markdown code fences): {"cost": <int>, "path": ["S", ..., "T"]}."""
+
+[tasks.verifier]
+assert_regex = ['^\s*\{.*\}\s*$']
+forbid_regex = ['```']
+command = """python3 -c '
+import json, os
+obj = json.loads(open(os.environ["RSI_FINAL_TEXT_FILE"]).read().strip())
+assert obj["cost"] == 10
+assert obj["path"] == ["S", "B", "A", "C", "T"]
+'"""
+
+[[tasks]]
+task_id = "holdout-knapsack-exact"
+split = "holdout"
+timeout_secs = 45.0
+prompt = """0/1 Knapsack with capacity 15 and items:
+- i1: weight=4, value=10
+- i2: weight=5, value=14
+- i3: weight=6, value=16
+- i4: weight=7, value=19
+- i5: weight=3, value=8
+Find the maximum achievable value and sorted selected item IDs.
+Reply with ONLY raw valid JSON (no markdown code fences): {"max_value": <int>, "items": ["..."]}."""
+
+[tasks.verifier]
+assert_regex = ['^\s*\{.*\}\s*$']
+forbid_regex = ['```']
+command = """python3 -c '
+import json, os
+obj = json.loads(open(os.environ["RSI_FINAL_TEXT_FILE"]).read().strip())
+assert obj["max_value"] == 41
+assert sorted(obj["items"]) == ["i2", "i4", "i5"]
+'"""
