@@ -78,29 +78,17 @@ async def test_webhook_live_upsert_and_after_model_response_fence_strip() -> Non
             "/routes/upsert",
             json={
                 "harness_id": "hb_live123",
-                "override": {"temperature": 0.0, "strip_markdown_fences": True},
+                "override": {
+                    "temperature": 0.0,
+                    "strip_markdown_fences": True,
+                    "denied_hosts": ["per-harness.blocked.test"],
+                },
             },
         )
         assert up.status_code == 200
 
-        req_res = await client.post(
-            "/hook",
-            json={
-                "hook_name": "before_model_request",
-                "plugin_config": {},
-                "payload": {
-                    "node_id": "node-1",
-                    "session_id": "sess-9",
-                    "activation_id": "act-9",
-                    "session_labels": {"rsi.harness_id": "hb_live123"},
-                    "endpoint": {"model_id": "gemini-3.8-flash", "base_url": "http://x/v1"},
-                    "request_body": {"model": "gemini-3.8-flash", "temperature": 0.5},
-                },
-            },
-        )
-        assert req_res.status_code == 200
-        assert req_res.json()["output"]["request_body"]["temperature"] == 0.0
-
+        # Stateless after_model_response & evaluate_permission work directly via session_labels
+        # without requiring any prior before_model_request call on the same activation
         after_res = await client.post(
             "/hook",
             json={
@@ -109,7 +97,8 @@ async def test_webhook_live_upsert_and_after_model_response_fence_strip() -> Non
                 "payload": {
                     "node_id": "node-1",
                     "session_id": "sess-9",
-                    "activation_id": "act-9",
+                    "activation_id": "act-stateless",
+                    "session_labels": {"rsi.harness_id": "hb_live123"},
                     "model_id": "gemini-3.8-flash",
                     "duration_ms": 120,
                     "response": {
@@ -131,3 +120,26 @@ async def test_webhook_live_upsert_and_after_model_response_fence_strip() -> Non
         out = after_res.json()["output"]
         assert out["action"] == "continue"
         assert out["response"]["output"][0]["content"][0]["text"] == '{"ok": true}'
+
+        first_hop_perm = await client.post(
+            "/hook",
+            json={
+                "hook_name": "evaluate_permission",
+                "plugin_config": {},
+                "payload": {
+                    "node_id": "node-1",
+                    "session_id": "sess-9",
+                    "activation_id": "act-stateless",
+                    "session_labels": {"rsi.harness_id": "hb_live123"},
+                    "capability": {
+                        "type": "http",
+                        "scheme": "https",
+                        "host": "api.per-harness.blocked.test",
+                        "method": "GET",
+                    },
+                    "workspace_root": "/tmp/ws",
+                },
+            },
+        )
+        assert first_hop_perm.status_code == 200
+        assert first_hop_perm.json()["output"]["decision"] == "deny"

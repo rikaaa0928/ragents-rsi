@@ -57,6 +57,18 @@ class RagentsApiClient:
         resp = await self._client.get("/api/v1/nodes")
         return list(self._raise_for_status(resp))
 
+    async def get_cluster(self) -> dict[str, Any]:
+        resp = await self._client.get("/api/v1/cluster")
+        return dict(self._raise_for_status(resp))
+
+    async def patch_cluster(self, patch: dict[str, Any]) -> dict[str, Any]:
+        resp = await self._client.patch("/api/v1/cluster", json=patch)
+        return dict(self._raise_for_status(resp))
+
+    async def get_cluster_extensions(self) -> dict[str, Any]:
+        resp = await self._client.get("/api/v1/cluster/extensions")
+        return dict(self._raise_for_status(resp))
+
     async def get_node(self, node_id: str) -> dict[str, Any] | None:
         resp = await self._client.get(f"/api/v1/nodes/{node_id}")
         if resp.status_code == 404:

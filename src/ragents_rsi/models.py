@@ -138,9 +138,43 @@ class ModelRequestSpec(BaseModel):
         return out
 
 
-class ExtensionSpec(BaseModel):
-    name: str
-    path: str = ""
+class SessionExtensionOverride(BaseModel):
+    id: str
+    enabled: bool | None = None
+    config_patch: dict[str, Any] | None = None
+
+    def to_wire(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"id": self.id}
+        if self.enabled is not None:
+            out["enabled"] = self.enabled
+        if self.config_patch is not None:
+            out["config_patch"] = self.config_patch
+        return out
+
+
+class NodeExtensionOverrideSpec(BaseModel):
+    id: str
+    enabled: bool | None = None
+    config_patch: dict[str, Any] | None = None
+    allowed_dirs: list[str] | None = None
+    filter_env: list[str] | None = None
+
+    def to_wire(self) -> dict[str, Any]:
+        return self.model_dump(mode="json", exclude_none=True)
+
+
+class NodeInterceptorOverrideSpec(BaseModel):
+    id: str
+    enabled: bool | None = None
+    config_patch: dict[str, Any] | None = None
+
+    def to_wire(self) -> dict[str, Any]:
+        return self.model_dump(mode="json", exclude_none=True)
+
+
+class LocalDevExtensionSpec(BaseModel):
+    id: str
+    dir: str
     enabled: bool = True
     config: dict[str, Any] = Field(default_factory=dict)
     allowed_dirs: list[str] = Field(default_factory=list)
@@ -148,8 +182,8 @@ class ExtensionSpec(BaseModel):
 
     def to_wire(self) -> dict[str, Any]:
         out: dict[str, Any] = {
-            "name": self.name,
-            "path": self.path,
+            "id": self.id,
+            "dir": self.dir,
             "enabled": self.enabled,
             "config": self.config,
         }
@@ -185,12 +219,26 @@ class HarnessBundle(BaseModel):
     system_prompt: str | None = None
     scheduling: SchedulingSpec = Field(default_factory=SchedulingSpec)
     permissions: PermissionPolicyLayerSpec = Field(default_factory=PermissionPolicyLayerSpec)
-    extensions: list[ExtensionSpec] = Field(default_factory=list)
+    extensions: list[SessionExtensionOverride] = Field(default_factory=list)
+    node_extension_overrides: list[NodeExtensionOverrideSpec] = Field(default_factory=list)
+    node_interceptor_overrides: list[NodeInterceptorOverrideSpec] = Field(default_factory=list)
+    extra_extensions: list[dict[str, Any]] = Field(default_factory=list)
+    extra_interceptors: list[dict[str, Any]] = Field(default_factory=list)
+    local_dev_extensions: list[LocalDevExtensionSpec] = Field(default_factory=list)
     agents_md: str | None = None
     skills: dict[str, str] = Field(default_factory=dict)
     interceptor_overrides: dict[str, Any] = Field(default_factory=dict)
     parallel_profile: str | None = None
     extra_tmp_dirs: list[str] = Field(default_factory=list)
+
+    def has_node_extension_sync(self) -> bool:
+        return bool(
+            self.node_extension_overrides
+            or self.node_interceptor_overrides
+            or self.extra_extensions
+            or self.extra_interceptors
+            or self.local_dev_extensions
+        )
 
     def harness_id(self) -> str:
         canonical = json.dumps(

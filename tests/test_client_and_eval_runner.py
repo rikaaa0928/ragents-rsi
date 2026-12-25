@@ -17,14 +17,44 @@ from ragents_rsi.models import (
     EvalSuite,
     EvalTask,
     HarnessBundle,
+    LocalDevExtensionSpec,
     ModelRequestSpec,
+    NodeExtensionOverrideSpec,
+    NodeInterceptorOverrideSpec,
+    SchedulingSpec,
+    SessionExtensionOverride,
     VerifierSpec,
 )
 from ragents_rsi.trace_store import TraceStore
 
 
 def _build_mock_apiserver():
-    state = {"cancelled": [], "closed": [], "created": []}
+    state = {"cancelled": [], "closed": [], "created": [], "patched_nodes": [], "patched_cluster": []}
+
+    async def get_cluster(_request: Request) -> JSONResponse:
+        return JSONResponse({"metadata": {"id": "cluster"}, "spec": {}, "mut_spec": {}, "status": {}})
+
+    async def patch_cluster(request: Request) -> JSONResponse:
+        body = await request.json()
+        state["patched_cluster"].append(body)
+        return JSONResponse({"metadata": {"id": "cluster"}, "spec": {}, "mut_spec": body.get("mut_spec", {}), "status": {}})
+
+    async def list_nodes(_request: Request) -> JSONResponse:
+        return JSONResponse([
+            {
+                "metadata": {"id": "node-exp-1"},
+                "status": {
+                    "phase": "ready",
+                    "effective_labels": {"ragents.io/parallel-profile": "exp-1"},
+                },
+            }
+        ])
+
+    async def patch_node(request: Request) -> JSONResponse:
+        nid = request.path_params["node_id"]
+        body = await request.json()
+        state["patched_nodes"].append((nid, body))
+        return JSONResponse({"metadata": {"id": nid}, "status": {"phase": "ready"}})
 
     async def create_session(request: Request) -> JSONResponse:
         body = await request.json()
@@ -143,6 +173,10 @@ def _build_mock_apiserver():
 
     app = Starlette(
         routes=[
+            Route("/api/v1/cluster", get_cluster, methods=["GET"]),
+            Route("/api/v1/cluster", patch_cluster, methods=["PATCH"]),
+            Route("/api/v1/nodes", list_nodes, methods=["GET"]),
+            Route("/api/v1/nodes/{node_id}", patch_node, methods=["PATCH"]),
             Route("/api/v1/sessions", create_session, methods=["POST"]),
             Route("/api/v1/sessions/{session_id}", patch_session, methods=["PATCH"]),
             Route("/api/v1/sessions/{session_id}/context", context, methods=["GET"]),
@@ -161,6 +195,15 @@ async def test_eval_runner_sse_telemetry_timeout_cancel_and_trace_store(tmp_path
     bundle = HarnessBundle(
         name="test-harness",
         model=ModelRequestSpec(name="gemini-3.8-flash", temperature=0.0),
+        scheduling=SchedulingSpec(
+            mode="floating",
+            node_selector={"ragents.io/parallel-profile": "exp-1"},
+        ),
+        extensions=[SessionExtensionOverride(id="shell", enabled=True)],
+        node_extension_overrides=[NodeExtensionOverrideSpec(id="shell", enabled=True)],
+        node_interceptor_overrides=[NodeInterceptorOverrideSpec(id="rsi", enabled=True)],
+        extra_interceptors=[{"id": "rsi", "driver": "webhook", "endpoint": "http://127.0.0.1:8787/hook"}],
+        local_dev_extensions=[LocalDevExtensionSpec(id="local:probe", dir="/tmp/probe")],
     )
     suite = EvalSuite(
         suite_id="mock-suite",
@@ -183,6 +226,11 @@ async def test_eval_runner_sse_telemetry_timeout_cancel_and_trace_store(tmp_path
     )
 
     async with RagentsApiClient("http://mock.local", transport=transport) as client:
+        cl = await client.get_cluster()
+        assert cl["metadata"]["id"] == "cluster"
+        await client.patch_cluster({"mut_spec": {"default_model": "gemini-3.8-flash"}})
+        assert state["patched_cluster"] == [{"mut_spec": {"default_model": "gemini-3.8-flash"}}]
+
         summary, traces = await run_eval_suite(
             client,
             store,
@@ -191,6 +239,19 @@ async def test_eval_runner_sse_telemetry_timeout_cancel_and_trace_store(tmp_path
             suite_dir=tmp_path,
             concurrency=2,
         )
+
+    assert len(state["patched_nodes"]) == 1
+    nid, node_patch = state["patched_nodes"][0]
+    assert nid == "node-exp-1"
+    assert node_patch["mut_spec"]["extension_overrides"] == [{"id": "shell", "enabled": True}]
+    assert node_patch["mut_spec"]["interceptor_overrides"] == [{"id": "rsi", "enabled": True}]
+    assert node_patch["mut_spec"]["extra_interceptors"] == [
+        {"id": "rsi", "driver": "webhook", "endpoint": "http://127.0.0.1:8787/hook"}
+    ]
+    assert node_patch["mut_spec"]["local_dev_extensions"] == [
+        {"id": "local:probe", "dir": "/tmp/probe", "enabled": True, "config": {}}
+    ]
+    assert state["created"][0]["mut_spec"]["extensions"] == [{"id": "shell", "enabled": True}]
 
     assert summary.total_tasks == 2
     assert summary.passed_tasks == 1

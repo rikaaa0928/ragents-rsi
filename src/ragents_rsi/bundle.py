@@ -97,8 +97,21 @@ def bundle_to_toml(bundle: HarnessBundle) -> str:
     for ext in data.get("extensions") or []:
         lines.append("\n[[extensions]]")
         for ek, ev in ext.items():
-            if ev not in ([], {}):
+            if ev is not None:
                 lines.append(f"{ek} = {_toml_scalar(ev)}")
+
+    for key in (
+        "node_extension_overrides",
+        "node_interceptor_overrides",
+        "extra_extensions",
+        "extra_interceptors",
+        "local_dev_extensions",
+    ):
+        for entry in data.get(key) or []:
+            lines.append(f"\n[[{key}]]")
+            for ek, ev in entry.items():
+                if ev not in (None, [], {}):
+                    lines.append(f"{ek} = {_toml_scalar(ev)}")
 
     if data.get("skills"):
         lines.append("\n[skills]")

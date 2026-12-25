@@ -7,12 +7,16 @@ from ragents_rsi.models import (
     EvalSplit,
     GatePolicy,
     HarnessBundle,
+    LocalDevExtensionSpec,
     ModelRequestSpec,
+    NodeExtensionOverrideSpec,
+    NodeInterceptorOverrideSpec,
     PermissionDecision,
     PermissionPolicyLayerSpec,
     RuleSetSpec,
     RunTrace,
     SchedulingSpec,
+    SessionExtensionOverride,
     SplitMetrics,
     Toleration,
 )
@@ -84,15 +88,29 @@ def test_bundle_safety_and_wire_format() -> None:
             deny_on_ask=True,
             file_read=RuleSetSpec(deny=["~/.ssh"], allow=["."], default=PermissionDecision.DENY),
         ),
+        extensions=[
+            SessionExtensionOverride(id="shell", enabled=True, config_patch={"timeout_ms": 5000}),
+            SessionExtensionOverride(id="local:probe", enabled=False),
+        ],
+        node_extension_overrides=[NodeExtensionOverrideSpec(id="shell", enabled=True)],
+        node_interceptor_overrides=[
+            NodeInterceptorOverrideSpec(id="rsi_hook", config_patch={"strict": True})
+        ],
+        local_dev_extensions=[LocalDevExtensionSpec(id="local:probe", dir="/tmp/probe")],
         parallel_profile="exp-1",
     )
 
+    assert bundle.has_node_extension_sync() is True
     assert validate_bundle_safety(bundle, required_read_denies=["~/.ssh"]) == []
     req = bundle_to_session_request(bundle, prompt="solve task")
     assert req["spec"]["scheduling"] == {
         "mode": "floating",
         "node_selector": {"ragents.io/parallel-profile": "exp-1"},
     }
+    assert req["mut_spec"]["extensions"] == [
+        {"id": "shell", "enabled": True, "config_patch": {"timeout_ms": 5000}},
+        {"id": "local:probe", "enabled": False},
+    ]
     assert req["mut_spec"]["tolerations"] == [
         {
             "operator": "equal",

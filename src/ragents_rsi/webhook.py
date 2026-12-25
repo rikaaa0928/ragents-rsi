@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import re
 import tomllib
-from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +25,7 @@ class HarnessModelOverride(BaseModel):
     override_base_url: str | None = None
     upsert_headers: dict[str, str] = Field(default_factory=dict)
     strip_markdown_fences: bool = False
+    denied_hosts: list[str] = Field(default_factory=list)
 
 
 class WebhookRouteConfig(BaseModel):
@@ -45,14 +45,13 @@ def load_webhook_routes(path: str | Path) -> WebhookRouteConfig:
 
 
 class WebhookRouteRegistry:
-    """Mutable, optional file-backed route registry + activation label cache."""
+    """Stateless-per-request, optional file-backed route registry."""
 
     def __init__(
         self,
         routes: WebhookRouteConfig | None = None,
         *,
         routes_path: str | Path | None = None,
-        max_cached_activations: int = 4096,
     ) -> None:
         self.routes = routes or WebhookRouteConfig()
         self.routes_path = Path(routes_path) if routes_path else None
@@ -61,8 +60,6 @@ class WebhookRouteRegistry:
             if self.routes_path and self.routes_path.exists()
             else None
         )
-        self._activation_labels: OrderedDict[str, dict[str, str]] = OrderedDict()
-        self._max_cached_activations = max_cached_activations
 
     def maybe_reload(self) -> None:
         if self.routes_path and self.routes_path.exists():
@@ -83,19 +80,6 @@ class WebhookRouteRegistry:
         )
         self.routes.by_harness_id[harness_id] = parsed
         return parsed
-
-    def remember_activation(self, activation_id: str | None, labels: dict[str, str]) -> None:
-        if not activation_id or not labels:
-            return
-        self._activation_labels[activation_id] = dict(labels)
-        self._activation_labels.move_to_end(activation_id)
-        while len(self._activation_labels) > self._max_cached_activations:
-            self._activation_labels.popitem(last=False)
-
-    def labels_for_activation(self, activation_id: str | None) -> dict[str, str]:
-        if not activation_id:
-            return {}
-        return self._activation_labels.get(activation_id, {})
 
 
 def _resolve_override(
@@ -168,7 +152,7 @@ def handle_control_hook(
     routes_or_registry: WebhookRouteConfig | WebhookRouteRegistry,
     invocation: dict[str, Any],
 ) -> dict[str, Any]:
-    """Pure dispatcher implementing ragents ControlHookInvocation -> ControlHookResult."""
+    """Stateless dispatcher implementing ragents ControlHookInvocation -> ControlHookResult."""
     registry = (
         routes_or_registry
         if isinstance(routes_or_registry, WebhookRouteRegistry)
@@ -178,10 +162,9 @@ def handle_control_hook(
     routes = registry.routes
     hook_name = invocation.get("hook_name")
     payload = invocation.get("payload") or {}
+    labels = payload.get("session_labels") or {}
 
     if hook_name == "before_model_request":
-        labels = payload.get("session_labels") or {}
-        registry.remember_activation(payload.get("activation_id"), labels)
         override = _resolve_override(routes, labels)
         if override is None:
             return {"ok": True, "output": {"action": "continue"}}
@@ -214,9 +197,6 @@ def handle_control_hook(
         return {"ok": True, "output": out}
 
     if hook_name == "after_model_response":
-        labels = payload.get("session_labels") or registry.labels_for_activation(
-            payload.get("activation_id")
-        )
         override = _resolve_override(routes, labels)
         if override and override.strip_markdown_fences:
             resp_obj = payload.get("response")
@@ -230,9 +210,13 @@ def handle_control_hook(
         cap = payload.get("capability") or {}
         if cap.get("type") == "http":
             host = (cap.get("host") or "").lower()
+            override = _resolve_override(routes, labels)
+            denied = list(routes.denied_hosts)
+            if override and override.denied_hosts:
+                denied.extend(override.denied_hosts)
             if any(
                 host == d.lower() or host.endswith("." + d.lower().lstrip("."))
-                for d in routes.denied_hosts
+                for d in denied
             ):
                 return {
                     "ok": True,

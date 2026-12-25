@@ -391,6 +391,53 @@ async def run_single_task(
     return trace
 
 
+async def sync_bundle_node_extensions(
+    client: RagentsApiClient,
+    bundle: HarnessBundle,
+) -> list[str]:
+    """Sync bundle-declared node extension/interceptor config to target ready nodes via PATCH /api/v1/nodes/{id}."""
+    if not bundle.has_node_extension_sync():
+        return []
+
+    if bundle.scheduling.mode == "pinned" and bundle.scheduling.node_id:
+        target_nodes = [bundle.scheduling.node_id]
+    else:
+        nodes = await client.list_nodes()
+        selector = bundle.scheduling.node_selector
+        target_nodes = []
+        for node in nodes:
+            status = node.get("status") or {}
+            if status.get("phase") != "ready":
+                continue
+            labels = status.get("effective_labels") or {}
+            if all(labels.get(k) == v for k, v in selector.items()):
+                nid = (node.get("metadata") or {}).get("id")
+                if nid:
+                    target_nodes.append(str(nid))
+        if not target_nodes:
+            raise RuntimeError(
+                f"no ready nodes matched selector {selector!r} for node extension sync"
+            )
+
+    mut_patch: dict[str, Any] = {}
+    if bundle.node_extension_overrides:
+        mut_patch["extension_overrides"] = [e.to_wire() for e in bundle.node_extension_overrides]
+    if bundle.node_interceptor_overrides:
+        mut_patch["interceptor_overrides"] = [
+            i.to_wire() for i in bundle.node_interceptor_overrides
+        ]
+    if bundle.extra_extensions:
+        mut_patch["extra_extensions"] = list(bundle.extra_extensions)
+    if bundle.extra_interceptors:
+        mut_patch["extra_interceptors"] = list(bundle.extra_interceptors)
+    if bundle.local_dev_extensions:
+        mut_patch["local_dev_extensions"] = [d.to_wire() for d in bundle.local_dev_extensions]
+
+    for nid in target_nodes:
+        await client.patch_node(nid, {"mut_spec": mut_patch})
+    return target_nodes
+
+
 async def run_eval_suite(
     client: RagentsApiClient,
     store: TraceStore,
@@ -411,6 +458,8 @@ async def run_eval_suite(
         raise ValueError(
             "HarnessBundle failed static Gate-1 safety check: " + "; ".join(static_violations)
         )
+
+    await sync_bundle_node_extensions(client, bundle)
 
     if bundle.interceptor_overrides and webhook_admin_url:
         await register_webhook_override(
