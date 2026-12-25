@@ -356,10 +356,12 @@ class RagentsMetaSessionProposer:
         sid = f"rsi-meta-{uuid.uuid4().hex[:10]}"
         req = {
             "session_id": sid,
-            "labels": {
-                "rsi.role": "meta-improver",
-                "rsi.parent_harness_id": parent.harness_id(),
-                "rsi.eval_run_id": diagnosis.eval_run_id,
+            "metadata": {
+                "labels": {
+                    "rsi.role": "meta-improver",
+                    "rsi.parent_harness_id": parent.harness_id(),
+                    "rsi.eval_run_id": diagnosis.eval_run_id,
+                },
             },
             "spec": {
                 "scheduling": {
@@ -367,6 +369,8 @@ class RagentsMetaSessionProposer:
                     "node_selector": dict(self.node_selector),
                 },
                 "sources": [],
+            },
+            "mut_spec": {
                 "desired_phase": "open",
                 "system_prompt": (
                     "You are an objective harness optimization engineer. "

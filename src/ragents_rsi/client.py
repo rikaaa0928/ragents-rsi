@@ -86,7 +86,7 @@ class RagentsApiClient:
         return dict(self._raise_for_status(resp))
 
     async def close_session(self, session_id: str) -> dict[str, Any]:
-        return await self.patch_session(session_id, {"desired_phase": "closed"})
+        return await self.patch_session(session_id, {"mut_spec": {"desired_phase": "closed"}})
 
     async def get_session_context(
         self,
@@ -116,7 +116,9 @@ class RagentsApiClient:
         return dict(self._raise_for_status(resp))
 
     async def cancel_activation(self, activation_id: str) -> dict[str, Any]:
-        return await self.patch_activation(activation_id, {"desired_phase": "cancelled"})
+        return await self.patch_activation(
+            activation_id, {"mut_spec": {"desired_phase": "cancelled"}}
+        )
 
     async def read_events(
         self,

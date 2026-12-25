@@ -32,7 +32,12 @@ def _build_mock_apiserver():
         state["created"].append(body)
         return JSONResponse(
             {
-                "session": {"metadata": {"id": sid}, "spec": body["spec"], "status": {}},
+                "session": {
+                    "metadata": {"id": sid, "labels": (body.get("metadata") or {}).get("labels", {})},
+                    "spec": body["spec"],
+                    "mut_spec": body.get("mut_spec", {}),
+                    "status": {},
+                },
                 "initial_message_id": 1,
                 "spawned_activation_id": f"act_{sid}",
             },
@@ -42,14 +47,14 @@ def _build_mock_apiserver():
     async def patch_session(request: Request) -> JSONResponse:
         sid = request.path_params["session_id"]
         body = await request.json()
-        if body.get("desired_phase") == "closed":
+        if (body.get("mut_spec") or {}).get("desired_phase") == "closed":
             state["closed"].append(sid)
         return JSONResponse({"metadata": {"id": sid}})
 
     async def patch_activation(request: Request) -> JSONResponse:
         aid = request.path_params["activation_id"]
         body = await request.json()
-        if body.get("desired_phase") == "cancelled":
+        if (body.get("mut_spec") or {}).get("desired_phase") == "cancelled":
             state["cancelled"].append(aid)
         return JSONResponse({"metadata": {"id": aid}})
 

@@ -297,6 +297,8 @@ def bundle_to_session_request(
     spec: dict[str, Any] = {
         "scheduling": scheduling_wire,
         "sources": [],
+    }
+    mut_spec: dict[str, Any] = {
         "desired_phase": "open",
         "permissions": bundle.permissions.to_wire(),
         "extensions": [e.to_wire() for e in bundle.extensions],
@@ -304,13 +306,16 @@ def bundle_to_session_request(
         "tolerations": [t.to_wire() for t in tols],
     }
     if system_prompt:
-        spec["system_prompt"] = system_prompt
+        mut_spec["system_prompt"] = system_prompt
     if bundle.model is not None:
-        spec["model"] = bundle.model.to_wire()
+        mut_spec["model"] = bundle.model.to_wire()
 
     payload: dict[str, Any] = {
-        "labels": merged_labels,
+        "metadata": {
+            "labels": merged_labels,
+        },
         "spec": spec,
+        "mut_spec": mut_spec,
         "initial_message": {
             "content": [{"type": "input_text", "text": prompt}],
             "tool_policy": {},

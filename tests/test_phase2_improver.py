@@ -237,11 +237,17 @@ def _build_improver_mock_apiserver():
         body = await request.json()
         sid = body.get("session_id") or f"sess_{len(sessions_cfg)}"
         sessions_cfg[sid] = body
-        if (body.get("labels") or {}).get("rsi.role") == "meta-improver":
+        labels = (body.get("metadata") or {}).get("labels") or {}
+        if labels.get("rsi.role") == "meta-improver":
             meta_prompts.append(body["initial_message"]["content"][0]["text"])
         return JSONResponse(
             {
-                "session": {"metadata": {"id": sid}, "spec": body["spec"], "status": {}},
+                "session": {
+                    "metadata": {"id": sid, "labels": labels},
+                    "spec": body["spec"],
+                    "mut_spec": body.get("mut_spec", {}),
+                    "status": {},
+                },
                 "initial_message_id": 1,
                 "spawned_activation_id": f"act_{sid}",
             },
@@ -253,7 +259,7 @@ def _build_improver_mock_apiserver():
         return JSONResponse({"metadata": {"id": sid}})
 
     def _compute_reply(body: dict) -> tuple[str, int]:
-        labels = body.get("labels") or {}
+        labels = (body.get("metadata") or {}).get("labels") or {}
         if labels.get("rsi.role") == "meta-improver":
             payload = {
                 "diagnosis_summary": "dev tasks need strict json and verification skill",
@@ -271,8 +277,8 @@ def _build_improver_mock_apiserver():
             }
             return json.dumps(payload), 120
 
-        spec = body["spec"]
-        sys_p = spec.get("system_prompt") or ""
+        mut_spec = body["mut_spec"]
+        sys_p = mut_spec.get("system_prompt") or ""
         task_id = labels.get("rsi.task_id", "")
         has_format = "OUTPUT CONTRACT" in sys_p
         has_verify = "verify-before-finish" in sys_p

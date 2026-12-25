@@ -93,7 +93,7 @@ def test_bundle_safety_and_wire_format() -> None:
         "mode": "floating",
         "node_selector": {"ragents.io/parallel-profile": "exp-1"},
     }
-    assert req["spec"]["tolerations"] == [
+    assert req["mut_spec"]["tolerations"] == [
         {
             "operator": "equal",
             "key": "ragents.io/parallel",
@@ -101,8 +101,8 @@ def test_bundle_safety_and_wire_format() -> None:
             "effect": "no_schedule",
         }
     ]
-    assert req["spec"]["permissions"]["deny_on_ask"] is True
-    assert req["labels"]["rsi.harness_id"] == bundle.harness_id()
+    assert req["mut_spec"]["permissions"]["deny_on_ask"] is True
+    assert req["metadata"]["labels"]["rsi.harness_id"] == bundle.harness_id()
 
     unsafe = bundle.model_copy(
         update={
